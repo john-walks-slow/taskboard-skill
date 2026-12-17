@@ -23,6 +23,20 @@ class TaskTest(unittest.TestCase):
    self.assertIn('real-thread-1',self.runcli(d,'show',a).stdout)
    self.assertFalse((Path(d)/'.taskboard'/'sessions').exists())
    self.assertIn('task_done', (Path(d)/'.taskboard'/'events.jsonl').read_text())
+ def test_add_start_and_initial_note_in_one_command(self):
+  with tempfile.TemporaryDirectory() as d:
+   self.runcli(d,'init')
+   env={'OPENCODE_SESSION_ID':'oc-combined'}
+   tid=self.runcli(d,'add','Implement combined workflow','--desc','Scope','--start','--note','Initial progress',env=env).stdout.strip()
+   shown=self.runcli(d,'show',tid).stdout
+   self.assertIn('IN_PROGRESS',shown)
+   self.assertIn('opencode:oc-combined',shown)
+   self.assertIn('Initial progress',shown)
+   events=[json.loads(line) for line in (Path(d)/'.taskboard'/'events.jsonl').read_text().splitlines()]
+   types=[e['type'] for e in events if e.get('task')==tid]
+   self.assertEqual(types,['task_created','task_assigned','task_started','task_noted'])
+   self.runcli(d,'add','Invalid note','--note','Cannot do this',ok=False)
+
  def test_handoff_returns_task_to_ready(self):
   with tempfile.TemporaryDirectory() as d:
    self.runcli(d,'init');a=self.runcli(d,'add','A').stdout.strip()

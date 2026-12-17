@@ -693,7 +693,7 @@ def main():
         if cmd=='handoff':p.add_argument('--to',required=True);p.add_argument('--to-harness');p.add_argument('--note')
         if cmd=='done':p.add_argument('--note')
         if cmd=='note':p.add_argument('message')
-    p=sp.add_parser('add');p.add_argument('title');p.add_argument('-d','--desc','--description',dest='desc');g=p.add_mutually_exclusive_group();g.add_argument('--self',dest='claim_self',action='store_true');g.add_argument('--to',dest='assign_to');p.add_argument('--to-harness')
+    p=sp.add_parser('add');p.add_argument('title');p.add_argument('-d','--desc','--description',dest='desc');g=p.add_mutually_exclusive_group();g.add_argument('--self',dest='claim_self',action='store_true');g.add_argument('--to',dest='assign_to');g.add_argument('--start',action='store_true',help='create and immediately start as the current session');p.add_argument('--to-harness');p.add_argument('--note',help='record an initial progress note (requires --start)')
     p=sp.add_parser('edit');p.add_argument('task_id');p.add_argument('--title');p.add_argument('--desc','--description',dest='desc')
     p=sp.add_parser('assign');p.add_argument('task_id');g=p.add_mutually_exclusive_group(required=True);g.add_argument('--self',dest='claim_self',action='store_true');g.add_argument('--to',dest='assign_to');p.add_argument('--harness');p.add_argument('--sid');p.add_argument('--to-harness');p.add_argument('--force',action='store_true')
     p=sp.add_parser('unassign');p.add_argument('task_id');p.add_argument('--harness');p.add_argument('--sid');p.add_argument('--force',action='store_true')
@@ -751,9 +751,17 @@ def main():
             return 0
         with lock(P(root)['dir']):
             if a.cmd=='add':
-                target=actor(root) if a.claim_self else ({'harness':a.to_harness,'sid':a.assign_to} if a.assign_to and a.to_harness else None)
-                if a.assign_to and not a.to_harness: raise RuntimeError('--to requires --to-harness so the assignee identity is unambiguous')
-                t=add_task(root,a.title,a.desc,target);print(t['id'])
+                if a.note and not a.start: raise RuntimeError('--note requires --start')
+                if a.start:
+                    who=actor(root)
+                    t=add_task(root,a.title,a.desc)
+                    doing(root,t['id'],who)
+                    if a.note: note_task(root,t['id'],a.note,who)
+                else:
+                    target=actor(root) if a.claim_self else ({'harness':a.to_harness,'sid':a.assign_to} if a.assign_to and a.to_harness else None)
+                    if a.assign_to and not a.to_harness: raise RuntimeError('--to requires --to-harness so the assignee identity is unambiguous')
+                    t=add_task(root,a.title,a.desc,target)
+                print(t['id'])
             elif a.cmd=='edit':
                 if a.title is None and a.desc is None: raise RuntimeError('provide --title and/or --desc')
                 edit_task(root,a.task_id,title=a.title,desc=a.desc,desc_supplied=a.desc is not None); print('Updated '+a.task_id)

@@ -38,15 +38,14 @@ taskboard init --context-file AGENTS.md
 Inside any supported Harness shell:
 
 ```bash
-taskboard add "Normalize URL identity" --desc "Align canonical host/path rules" --self
+taskboard add "Normalize URL identity" --desc "Align canonical host/path rules" --start
 taskboard list
-taskboard doing t-xxxxxxxx
 taskboard note t-xxxxxxxx "Added host normalization tests"
 taskboard status
 taskboard done t-xxxxxxxx --note "All unit tests passing"
 ```
 
-`doing`, `note`, `done`, `block`, `handoff`, `assign`, and `unassign` automatically detect the active Harness and session ID. `doing` atomically assigns an unassigned task to the current session and starts it. It refuses to start a task assigned to another session. `--board NAME` must appear before the command. If auto-detection is unavailable, pass them explicitly:
+`add TITLE --start [--note TEXT]` creates and immediately starts a task as the current session, optionally recording an initial note. This is useful when the next action is already known and avoids a separate `add` then `doing` round trip. `doing`, `note`, `done`, `block`, `handoff`, `assign`, and `unassign` automatically detect the active Harness and session ID. `doing` atomically assigns an unassigned task to the current session and starts it. It refuses to start a task assigned to another session. `--board NAME` must appear before the command. If auto-detection is unavailable, pass them explicitly:
 
 ```bash
 taskboard doing t-xxxxxxxx --harness codex --sid REAL_THREAD_ID
@@ -57,7 +56,7 @@ taskboard doing t-xxxxxxxx --harness codex --sid REAL_THREAD_ID
 ```text
 taskboard init [--context-file FILE ...]
 taskboard board create NAME | list | show NAME | use NAME | rename OLD NEW | delete NAME [--force]
-taskboard [--board NAME] add TITLE [--desc TEXT] [--self | --to SID --to-harness HARNESS]
+taskboard [--board NAME] add TITLE [--desc TEXT] [--self | --to SID --to-harness HARNESS | --start] [--note TEXT]
 taskboard [--board NAME] edit TASK_ID [--title TEXT] [--desc TEXT]
 taskboard [--board NAME] list [--all]
 taskboard [--board NAME] show TASK_ID
