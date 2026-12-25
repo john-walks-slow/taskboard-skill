@@ -2,7 +2,7 @@
 
 A lightweight, filesystem-native task ledger for managing and tracing all work, from personal todos to multi-agent coding work across sessions. Zero database, zero daemon, zero third-party dependencies (Python 3.9+).
 
-一个基于本地文件系统的轻量多 Agent 共享任务看板，支持任务状态流转、条件与事件阻塞监听、纯标准库 BM25F 检索，以及多上下文文件（`AGENTS.md` / `CLAUDE.md` 等）自动同步。
+一个基于本地文件系统的轻量多 Agent 共享任务看板，支持任务状态流转、条件与事件阻塞监听、纯标准库 BM25F 检索，以及多上下文文件（默认 `TASKS.md`）自动同步。
 
 - **Markdown + YAML frontmatter** per task under the selected Board’s `tasks/` directory, paired with an append-only `events.jsonl` history.
 - **Explicit task assignment**: one current assignee per task; `assign --self` and `add --self` support explicit self-assignment; `doing` also atomically self-assigns an unassigned task when starting it. Assignment writes are atomic under the Board lock.
@@ -10,32 +10,32 @@ A lightweight, filesystem-native task ledger for managing and tracing all work, 
 - **BM25F multi-field search**: supports boolean queries, inline filters, camelCase/snake_case splitting, CJK bigrams, and fuzzy fallback.
 - **Automatic board sync**: refreshes configured context files on every task state change.
 
-## Install the CLI once
+## Install with your Agent
 
-Link the executable from your globally installed Skill into `~/.local/bin` once.
+**Tell your Agent:**
 
-```bash
-TASKBOARD_SKILL_DIR="$HOME/.agents/skills/taskboard" # change this to your global Skill path
-mkdir -p "$HOME/.local/bin"
-ln -sfn "$TASKBOARD_SKILL_DIR/scripts/taskboard" "$HOME/.local/bin/taskboard"
-```
+> Install the taskboard skill from https://github.com/john-walks-slow/taskboard-skill globally, complete the initialization in its installation reference (CLI on PATH and automatic task context injection for my Harness), and initialize the current project.
 
-Verify the installation:
+If the Skill is already available, just ask it to complete initialization. The Agent should follow [the installation reference](skills/taskboard/references/installation.md), preserve existing configuration, and verify setup once. Normal use needs no repeated installation checks.
 
-```bash
-command -v taskboard
-taskboard --version
-```
+### Harness setup: automatic task context
+
+All task snapshots go into the dedicated `TASKS.md` by default, not static instruction files. Install the appropriate integration once for each Harness you use:
+
+| Harness | Context injection |
+| --- | --- |
+| DeepSeek Harness (DSH) | Native `agent-instructions` plugin: add `TASKS.md` to `instructionFileCandidates` |
+| Claude Code | [Bundled SessionStart hook](skills/taskboard/hooks/claude-code.json) |
+| Codex | [Bundled SessionStart hook](skills/taskboard/hooks/codex.json) |
+| Other Harnesses | Equivalent session-start hook if supported (no bundled configuration yet) |
+
+Claude Code and Codex share the [read-only hook script](skills/taskboard/hooks/session_start.py). It injects the compact task snapshot when a project is initialized, otherwise stays silent. The Agent should configure the hook using the installation reference; no edits to `AGENTS.md` or `CLAUDE.md` are needed. For legacy projects, the reference explains how to migrate the old sync target.
 
 ## Quick start
 
-Initialize once from the project root:
+Track meaningful tasks, not every incidental command. Combine Taskboard bookkeeping with actual work in a single tool call, using ordered shell commands for dependent operations or parallel calls for independent ones.
 
-```bash
-taskboard init --context-file AGENTS.md
-```
-
-Inside any supported Harness shell:
+After one-time setup, use the CLI directly inside any supported Harness shell:
 
 ```bash
 taskboard add "Normalize URL identity" --desc "Align canonical host/path rules" --start
@@ -121,7 +121,7 @@ taskboard board rename frontend web
 
 `board rename OLD NEW` renames a named Board directory while preserving its tasks, dependencies, local config, and event history; it also updates the project default if that Board was selected. The `default` Board cannot be renamed.
 
-The project config is shared by all Boards. A named Board may optionally have its own `config.json` overrides. Automatic context sync aggregates tasks and recent activity from every Board into one project-wide view, regardless of which Board the command targets. Tasks are grouped by status and tagged with their Board name; Recent Activity is merged chronologically and includes timestamps and task titles.
+The project config is shared by all Boards. A named Board may optionally have its own `config.json` overrides. Automatic context sync aggregates tasks and recent activity from every Board into one project-wide view, regardless of which Board the command targets. The compact context lists active tasks across Boards in one section, with Board-qualified IDs and assignee session suffixes. Recent activity groups events for the same Board and task within a 30-second window, shows actor/target session suffixes and short note excerpts, and orders groups by their latest event.
 
 ## Task wait and Board watch
 
@@ -187,7 +187,7 @@ An `assign` sets the task’s single current assignee without changing its state
 
 ## Configuration & automatic context sync
 
-Every task change (`add`, `edit`, `assign`, `unassign`, `doing`, `done`, `block`, `unblock`, `note`, `dep add`, `handoff`) automatically updates the configured context files between `<!-- TASKBOARD:START -->` and `<!-- TASKBOARD:END -->`, preserving all surrounding content. The generated section aggregates all Boards into shared status groups, labels each task with its Board, and merges Recent Activity across Boards with timestamps and task titles.
+Every task change (`add`, `edit`, `assign`, `unassign`, `doing`, `done`, `block`, `unblock`, `note`, `dep add`, `handoff`) automatically updates the configured context files between `<!-- TASKBOARD:START -->` and `<!-- TASKBOARD:END -->`, preserving all surrounding content. The generated section is a compact project-wide snapshot: up to 10 active tasks total and 5 recent events by default, with short timestamps, task titles, IDs, and statuses. Non-default Board IDs are qualified as `BOARD:TASK_ID` (the literal default Board is also qualified if a named project default is selected). Details remain available through the CLI; the complete task and event records are unchanged.
 
 Configuration is loaded in three layers (project overrides global, optional Board config overrides project; `harness_env` maps are merged):
 - **Global**: `config.json` next to the globally installed Skill executable (`skills/taskboard/scripts/config.json` in a repository checkout)
@@ -195,15 +195,17 @@ Configuration is loaded in three layers (project overrides global, optional Boar
 
 ```json
 {
-  "context_file": ["AGENTS.md", "CLAUDE.md"],
+  "context_file": ["TASKS.md"],
   "auto_sync": true,
+  "max_context_tasks": 10,
+  "max_recent_events": 5,
   "harness_env": {
     "my-harness": ["MY_AGENT_SESSION_ID"]
   }
 }
 ```
 
-Set `"auto_sync": false` or `"context_file": []` to disable automatic sync. `TASKBOARD_HARNESS` and `TASKBOARD_SID` can also provide identity explicitly via environment variables.
+Existing explicit limits are respected; set `max_context_tasks` and `max_recent_events` to 10 and 5 in an older project config to adopt the new defaults. Set `"auto_sync": false` or `"context_file": []` to disable automatic sync. `TASKBOARD_HARNESS` and `TASKBOARD_SID` can also provide identity explicitly via environment variables.
 
 ## Supported Harnesses
 

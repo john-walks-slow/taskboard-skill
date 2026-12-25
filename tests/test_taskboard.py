@@ -52,9 +52,10 @@ class TaskTest(unittest.TestCase):
    self.runcli(d,'dep','add',a,'--needs',b);self.runcli(d,'dep','add',b,'--needs',a,ok=False);self.runcli(d,'doing',a,ok=False)
  def test_sync_preserves_user_content_and_lists_in_progress(self):
   with tempfile.TemporaryDirectory() as d:
+   static=Path(d)/'AGENTS.md';static.write_text('# Static project instructions\n')
    self.runcli(d,'init');a=self.runcli(d,'add','A').stdout.strip();self.runcli(d,'doing',a,env={'CODEX_THREAD_ID':'s1'})
-   p=Path(d)/'AGENTS.md';p.write_text('# My rules\n\nKeep this.\n');self.runcli(d,'sync')
-   txt=p.read_text();self.assertIn('Keep this.',txt);self.assertIn('In Progress',txt);self.assertIn('ALWAYS load and follow the `taskboard` skill before starting any work',txt);self.assertIn(a,txt)
+   p=Path(d)/'TASKS.md';p.write_text('# My rules\n\nKeep this.\n');self.runcli(d,'sync')
+   txt=p.read_text();self.assertIn('Keep this.',txt);self.assertIn('IN_PROGRESS',txt);self.assertIn('Always use the `taskboard` skill to track substantive tasks',txt);self.assertIn(a,txt);self.assertEqual(static.read_text(),'# Static project instructions\n')
  def test_custom_harness_identity(self):
   with tempfile.TemporaryDirectory() as d:
    self.runcli(d,'init');p=Path(d)/'.taskboard/config.json';c=json.loads(p.read_text());c['harness_env']['my-harness']=['MY_SID'];p.write_text(json.dumps(c))
@@ -151,20 +152,21 @@ class TaskTest(unittest.TestCase):
  def test_auto_sync_on_state_change_and_config_override(self):
   with tempfile.TemporaryDirectory() as d:
    self.runcli(d,'init')
-   agents=Path(d)/'AGENTS.md'
+   agents=Path(d)/'TASKS.md'
    self.assertTrue(agents.exists())
-   self.assertIn('ALWAYS load and follow the `taskboard` skill',agents.read_text())
+   self.assertFalse((Path(d)/'AGENTS.md').exists())
+   self.assertIn('Always use the `taskboard` skill',agents.read_text())
    a=self.runcli(d,'add','Auto sync task').stdout.strip()
    self.assertTrue(a.startswith('t-'))
    self.assertNotIn('\n',a)
-   agents=Path(d)/'AGENTS.md'
+   agents=Path(d)/'TASKS.md'
    self.assertTrue(agents.exists())
-   self.assertIn('Ready Tasks',agents.read_text())
+   self.assertIn('READY —',agents.read_text())
    self.assertIn(a,agents.read_text())
    self.runcli(d,'doing',a,env={'OPENCODE_SESSION_ID':'oc-auto'})
-   self.assertIn('In Progress',agents.read_text())
+   self.assertIn('IN_PROGRESS —',agents.read_text())
    cfg_p=Path(d)/'.taskboard'/'config.json'
-   c=json.loads(cfg_p.read_text());c['context_file']=['AGENTS.md','CLAUDE.md'];cfg_p.write_text(json.dumps(c))
+   c=json.loads(cfg_p.read_text());c['context_file']=['TASKS.md','CLAUDE.md'];cfg_p.write_text(json.dumps(c))
    self.runcli(d,'done',a,env={'OPENCODE_SESSION_ID':'oc-auto'})
    claude=Path(d)/'CLAUDE.md'
    self.assertTrue(claude.exists())
@@ -172,6 +174,7 @@ class TaskTest(unittest.TestCase):
    self.assertIn('completed',agents.read_text())
  def test_global_and_project_config_precedence(self):
   gcfg=CLI.parent/'config.json'
+  original=gcfg.read_bytes() if gcfg.exists() else None
   try:
    gcfg.write_text(json.dumps({'context_file':['GLOBAL.md'],'harness_env':{'global-h':['GLOBAL_SID']}}))
    with tempfile.TemporaryDirectory() as d:
@@ -186,7 +189,8 @@ class TaskTest(unittest.TestCase):
     self.runcli(d,'done',a,env={'GLOBAL_SID':'g-1'})
     self.assertTrue((Path(d)/'LOCAL.md').exists())
   finally:
-   gcfg.unlink(missing_ok=True)
+   if original is None: gcfg.unlink(missing_ok=True)
+   else: gcfg.write_bytes(original)
  def test_note_and_show_and_done_handoff_notes(self):
   with tempfile.TemporaryDirectory() as d:
    self.runcli(d,'init')
@@ -209,7 +213,7 @@ class TaskTest(unittest.TestCase):
    e=os.environ.copy()
    for k in HARNESS_VARS:e.pop(k,None)
    p=subprocess.run([sys.executable,str(bin_cli),'--version'],cwd=d,env=e,text=True,capture_output=True)
-   self.assertEqual(p.returncode,0);self.assertIn('0.1.6',p.stdout)
+   self.assertEqual(p.returncode,0);self.assertIn('0.1.7',p.stdout)
    self.runcli(d,'init')
    a=self.runcli(d,'add','Task A').stdout.strip()
    b=self.runcli(d,'add','Task B').stdout.strip()
@@ -262,14 +266,14 @@ class TaskTest(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    self.runcli(d,'init')
    pcfg=Path(d)/'.taskboard'/'config.json'
-   c=json.loads(pcfg.read_text());c['auto_sync']=False;pcfg.write_text(json.dumps(c));(Path(d)/'AGENTS.md').unlink(missing_ok=True)
+   c=json.loads(pcfg.read_text());c['auto_sync']=False;pcfg.write_text(json.dumps(c));(Path(d)/'TASKS.md').unlink(missing_ok=True)
    a=self.runcli(d,'add','Fix OAuth login flow').stdout.strip()
    b=self.runcli(d,'add','Setup Redis cache').stdout.strip()
    d2=self.runcli(d,'add','Login via OAuth callback').stdout.strip()
-   # auto_sync: false does not create AGENTS.md, but context/dry-run still prints preview
-   self.assertFalse((Path(d)/'AGENTS.md').exists())
-   self.assertIn('Shared Task Board',self.runcli(d,'context').stdout)
-   self.assertFalse((Path(d)/'AGENTS.md').exists())
+   # auto_sync: false does not create TASKS.md, but context/dry-run still prints preview
+   self.assertFalse((Path(d)/'TASKS.md').exists())
+   self.assertIn('## Taskboard',self.runcli(d,'context').stdout)
+   self.assertFalse((Path(d)/'TASKS.md').exists())
    # OR query
    or_out=self.runcli(d,'search','redis','OR','flow','--tasks-only').stdout
    self.assertIn(a,or_out);self.assertIn(b,or_out)
@@ -290,8 +294,8 @@ class TaskTest(unittest.TestCase):
    self.assertIn(default_task,self.runcli(d,'list').stdout)
    self.assertNotIn(front_task,self.runcli(d,'list').stdout)
    self.assertIn(front_task,self.runcli(d,'--board','frontend','list').stdout)
-   self.assertIn('`[default]`', (Path(d)/'AGENTS.md').read_text())
-   self.assertIn('`[frontend]`', (Path(d)/'AGENTS.md').read_text())
+   self.assertIn(f'`default:{default_task}` READY', (Path(d)/'TASKS.md').read_text())
+   self.assertIn(f'`frontend:{front_task}` READY', (Path(d)/'TASKS.md').read_text())
    self.runcli(d,'--board','frontend','dep','add',front_task,'--needs',default_task,ok=False)
    self.runcli(d,'board','use','frontend')
    self.assertIn(front_task,self.runcli(d,'list').stdout)
@@ -310,19 +314,93 @@ class TaskTest(unittest.TestCase):
    front_id=self.runcli(d,'--board','frontend','add','Frontend redesign').stdout.strip()
    self.runcli(d,'--board','frontend','doing',front_id,env={'OPENCODE_SESSION_ID':'oc-front'})
    self.runcli(d,'--board','frontend','sync')
-   content=(Path(d)/'AGENTS.md').read_text()
-   self.assertIn(f'`[default]` `{default_id}` Default implementation',content)
-   self.assertIn(f'`[frontend]` `{front_id}` Frontend redesign',content)
+   content=(Path(d)/'TASKS.md').read_text()
+   self.assertIn(f'`default:{default_id}` IN_PROGRESS — Default implementation',content)
+   self.assertIn(f'`frontend:{front_id}` IN_PROGRESS — Frontend redesign',content)
+   self.assertIn('### Active tasks (2)',content)
    self.assertIn('### Recent Activity',content)
-   self.assertIn('**Default implementation**',content)
-   self.assertIn('**Frontend redesign**',content)
-   self.assertRegex(content,r'- `20\d{2}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`')
+   self.assertRegex(content,r'- `\d{2}-\d{2} \d{2}:\d{2}`')
    recent=content.split('### Recent Activity',1)[1]
-   self.assertIn('**Frontend redesign**',recent)
-   self.assertIn('**Default implementation**',recent)
-   self.assertIn('pi:pi-default',content)
+   self.assertIn('Frontend redesign',recent)
+   self.assertIn('Default implementation',recent)
+   self.assertIn('pi:-default',content)
    self.assertIn('opencode:oc-front',content)
-   self.assertEqual(content.count('## Shared Task Board'),1)
+   self.assertEqual(content.count('## Taskboard'),1)
+
+ def test_recent_activity_groups_notes_and_session_refs(self):
+  with tempfile.TemporaryDirectory() as d:
+   self.runcli(d,'init')
+   creator={'CODEX_THREAD_ID':'creator-12345678'}
+   worker={'PI_SESSION_ID':'worker-abcdefgh'}
+   receiver={'OPENCODE_SESSION_ID':'receiver-87654321'}
+   tid=self.runcli(d,'add','Grouped work','--to','worker-abcdefgh','--to-harness','pi',env=creator).stdout.strip()
+   self.runcli(d,'doing',tid,env=worker)
+   self.runcli(d,'note',tid,'Progress note '+('x'*100),env=worker)
+   self.runcli(d,'handoff',tid,'--to','receiver-87654321','--to-harness','opencode','--note','Please verify',env=worker)
+   self.runcli(d,'doing',tid,env=receiver)
+   self.runcli(d,'done',tid,'--note','Verified',env=receiver)
+   path=Path(d)/'.taskboard'/'events.jsonl'
+   events=[json.loads(line) for line in path.read_text().splitlines()]
+   # Make the timeline deterministic, including a 30-second inclusive boundary.
+   for i,e in enumerate(events):
+    e['at']='2026-01-01T00:00:'+('00' if i==0 else '30')+'+00:00'
+   path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+   self.runcli(d,'sync')
+   recent=(Path(d)/'TASKS.md').read_text().split('### Recent Activity',1)[1]
+   lines=[l for l in recent.splitlines() if l.startswith('- ')]
+   self.assertEqual(len(lines),1)
+   self.assertIn('created (codex:12345678)',lines[0])
+   self.assertIn('assigned (codex:12345678 → pi:abcdefgh)',lines[0])
+   self.assertIn('started (pi:abcdefgh)',lines[0])
+   self.assertIn('note (pi:abcdefgh): Progress note',lines[0])
+   self.assertNotIn('x'*100,lines[0])
+   self.assertIn('handed off (pi:abcdefgh → opencode:87654321): Please verify',lines[0])
+   self.assertIn('completed (opencode:87654321): Verified',lines[0])
+   self.assertNotIn('creator-12345678',lines[0])
+   self.assertNotIn(':…',lines[0])
+   # Another task may interleave, without preventing coalescing for this task.
+   other=self.runcli(d,'add','Independent').stdout.strip()
+   events=[json.loads(line) for line in path.read_text().splitlines()]
+   events[-1]['at']='2026-01-01T00:00:15+00:00'
+   events[0]['at']='2025-12-31T23:59:59+00:00'
+   path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+   self.runcli(d,'sync')
+   recent=(Path(d)/'TASKS.md').read_text().split('### Recent Activity',1)[1]
+   lines=[l for l in recent.splitlines() if l.startswith('- ')]
+   self.assertEqual(len(lines),3)
+   self.assertIn(tid,lines[0]);self.assertIn(other,lines[1]);self.assertIn(tid,lines[2])
+   self.assertIn('created',lines[2]);self.assertNotIn('created',lines[0])
+
+ def test_compact_context_global_limits_and_details(self):
+  with tempfile.TemporaryDirectory() as d:
+   self.runcli(d,'init')
+   path=Path(d)/'TASKS.md'
+   self.assertNotIn('### Active tasks',path.read_text())
+   self.assertNotIn('### Recent Activity',path.read_text())
+   self.runcli(d,'board','create','frontend')
+   ids=[self.runcli(d,'add',f'Task {i}').stdout.strip() for i in range(6)]
+   other=[self.runcli(d,'--board','frontend','add',f'Frontend {i}').stdout.strip() for i in range(6)]
+   self.runcli(d,'doing',ids[-1],env={'PI_SESSION_ID':'secret-session'})
+   self.runcli(d,'--board','frontend','block',other[-1],'--reason','Detailed blocker',env={'PI_SESSION_ID':'secret-session'})
+   content=path.read_text()
+   active,recent=content.split('### Recent Activity',1)
+   self.assertIn('### Active tasks (12)',active)
+   self.assertEqual(sum(line.startswith('- `') for line in active.splitlines()),10)
+   self.assertEqual(sum(line.startswith('- `') for line in recent.splitlines()),5)
+   self.assertIn('+ 2 more tasks',active)
+   self.assertIn(f'`default:{ids[-1]}` IN_PROGRESS',active)
+   self.assertNotIn('secret-session',content);self.assertIn('pi:-session',content)
+   self.assertNotIn('Detailed blocker',content)
+   self.assertIn('Detailed blocker',self.runcli(d,'--board','frontend','show',other[-1]).stdout)
+   cfg=Path(d)/'.taskboard/config.json'
+   c=json.loads(cfg.read_text());c.update(max_context_tasks=3,max_recent_events=2);cfg.write_text(json.dumps(c))
+   self.runcli(d,'sync')
+   active,recent=path.read_text().split('### Recent Activity',1)
+   self.assertEqual(sum(line.startswith('- `') for line in active.splitlines()),3)
+   self.assertEqual(sum(line.startswith('- `') for line in recent.splitlines()),2)
+   self.runcli(d,'board','use','frontend')
+   self.runcli(d,'sync')
+   self.assertIn(f'`default:{ids[-1]}` IN_PROGRESS',path.read_text())
 
  def test_edit_task_title_and_description_preserves_notes(self):
   with tempfile.TemporaryDirectory() as d:
@@ -337,7 +415,7 @@ class TaskTest(unittest.TestCase):
    self.assertNotIn('Old description',shown)
    update_event=next(json.loads(line) for line in (Path(d)/'.taskboard'/'events.jsonl').read_text().splitlines() if json.loads(line).get('type')=='task_updated')
    self.assertEqual(update_event['previous'],{'title':'Old title','desc':'Old description'})
-   self.assertIn('New title',(Path(d)/'AGENTS.md').read_text())
+   self.assertIn('New title',(Path(d)/'TASKS.md').read_text())
    self.assertIn(tid,self.runcli(d,'search','New description','--tasks-only').stdout)
    self.runcli(d,'edit',tid,'--desc','')
    self.assertNotIn('New description',self.runcli(d,'show',tid).stdout)
@@ -374,7 +452,7 @@ class TaskTest(unittest.TestCase):
    self.assertIn(tid,self.runcli(d,'--board','new-board','list').stdout)
    config=json.loads((Path(d)/'.taskboard'/'config.json').read_text())
    self.assertEqual(config['default_board'],'new-board')
-   self.assertIn('`[new-board]`', (Path(d)/'AGENTS.md').read_text())
+   self.assertIn('`new-board:', (Path(d)/'TASKS.md').read_text())
    moved_events=(Path(d)/'.taskboard'/'boards'/'new-board'/'events.jsonl').read_text()
    self.assertTrue(moved_events.startswith(before_events))
    self.assertIn('board_renamed',moved_events)
@@ -473,7 +551,7 @@ class TaskTest(unittest.TestCase):
    self.assertIn('READY',shown); self.assertIn('Assignee: unassigned',shown)
  def test_version_and_no_lifecycle_commands(self):
   with tempfile.TemporaryDirectory() as d:
-   self.assertIn('0.1.6',self.runcli(d,'--version').stdout)
+   self.assertIn('0.1.7',self.runcli(d,'--version').stdout)
    self.runcli(d,'init')
    for cmd in ('start','stop','start-session','conclude-session'):
     self.runcli(d,cmd,ok=False)

@@ -3,7 +3,7 @@
 import argparse, collections, contextlib, datetime as dt, difflib, json, math, os, re, shlex, sys, tempfile, time
 from pathlib import Path
 
-VERSION = '0.1.6'
+VERSION = '0.1.7'
 BOARD = 'default'
 START, END = '<!-- TASKBOARD:START -->', '<!-- TASKBOARD:END -->'
 DEFAULT_ENV = {
@@ -148,7 +148,7 @@ def merge_cfg(base,over):
             res[k]=v
     return res
 def cfg(root=None):
-    c={'version':1,'context_file':['AGENTS.md'],'auto_sync':True,'harness_env':dict(DEFAULT_ENV),'max_context_tasks':30,'max_recent_events':8}
+    c={'version':1,'context_file':['TASKS.md'],'auto_sync':True,'harness_env':dict(DEFAULT_ENV),'max_context_tasks':10,'max_recent_events':5}
     if GLOBAL_CFG.exists():
         c=merge_cfg(c,json.loads(GLOBAL_CFG.read_text(encoding='utf-8')))
     if root is not None:
@@ -166,6 +166,11 @@ def events(root, board=None):
         except ValueError: pass
     return out
 def log(root, kind, **kw):
+    # Capture an available real actor even for commands that do not require one.
+    # Anonymous/manual commands remain valid; never invent an identity.
+    if kind in ('task_created','task_updated','task_unblocked','dependency_added','task_assigned') and not (kw.get('sid') or kw.get('assigned_by')):
+        try: kw.update(actor(root))
+        except RuntimeError: pass
     with open(P(root)['events'],'a',encoding='utf-8') as f:
         f.write(json.dumps({'at':now(),'type':kind,**kw},ensure_ascii=False)+'\n'); f.flush(); os.fsync(f.fileno())
 def task_path(root, tid):
@@ -375,7 +380,7 @@ def doing(root,tid,a):
     assigned_now=not current
     if assigned_now: t['assignee']=a
     t['state']='doing'; add_participant(t,a); t['updated_at']=now(); save_task(root,t)
-    if assigned_now: log(root,'task_assigned',task=tid,assignee=a,assignment_reason='started_by_self')
+    if assigned_now: log(root,'task_assigned',task=tid,assignee=a,assigned_by=a,assignment_reason='started_by_self')
     log(root,'task_started',task=tid,**a)
 def append_note(t,text,a):
     line=f"- [{now()}] {a['harness']}:{a['sid']}: {text.strip()}"
@@ -395,7 +400,7 @@ def done(root,tid,a,note_text=None):
     if note_text: append_note(t,note_text,a)
     add_participant(t,a); t['updated_at']=now()
     save_task(root,t)
-    if assigned_now: log(root,'task_assigned',task=tid,assignee=a,assignment_reason='completed_by_self')
+    if assigned_now: log(root,'task_assigned',task=tid,assignee=a,assigned_by=a,assignment_reason='completed_by_self')
     kw={'note':note_text.strip()} if note_text else {}; log(root,'task_done',task=tid,**kw,**a)
 def block(root,tid,reason,a):
     ts=read_tasks(root)
@@ -404,7 +409,7 @@ def block(root,tid,reason,a):
     if assigned_now: t['assignee']=a
     t['state']='blocked'; t['blocked_reason']=reason; add_participant(t,a); t['updated_at']=now()
     save_task(root,t)
-    if assigned_now: log(root,'task_assigned',task=tid,assignee=a,assignment_reason='blocked_by_self')
+    if assigned_now: log(root,'task_assigned',task=tid,assignee=a,assigned_by=a,assignment_reason='blocked_by_self')
     log(root,'task_blocked',task=tid,reason=reason,**a)
 
 TASK_WEIGHTS={'id':4.0,'title':3.0,'blocked':2.2,'body':1.5,'meta':1.0}
@@ -601,7 +606,7 @@ def auto_sync(root):
     if c.get('auto_sync',True) and c.get('context_file'):
         sync(root,dry=False,quiet=True)
 def context_targets(c):
-    raw=c.get('context_file',['AGENTS.md'])
+    raw=c.get('context_file',['TASKS.md'])
     if isinstance(raw,str): return [raw] if raw else []
     return [x for x in (raw or []) if x]
 def format_activity_time(value):
@@ -609,7 +614,7 @@ def format_activity_time(value):
     try:
         parsed=dt.datetime.fromisoformat(value.replace('Z','+00:00'))
         if parsed.tzinfo is None: parsed=parsed.replace(tzinfo=dt.timezone.utc)
-        return parsed.astimezone().strftime('%Y-%m-%d %H:%M:%S')
+        return parsed.astimezone().strftime('%m-%d %H:%M')
     except (TypeError,ValueError): return str(value)
 
 def activity_sort_key(item):
@@ -620,12 +625,59 @@ def activity_sort_key(item):
         return parsed.timestamp()
     except (TypeError,ValueError): return 0
 
+ACTIVITY_LABELS={'task_created':'created','task_updated':'updated','task_handoff':'handed off',
+                 'task_assigned':'assigned','task_unassigned':'unassigned','task_done':'completed',
+                 'task_started':'started','task_claimed':'started','task_blocked':'blocked',
+                 'task_unblocked':'unblocked','task_noted':'note','dependency_added':'dependency added'}
+
+def compact_text(value,limit=100):
+    value=' '.join(str(value).split())
+    return value if len(value)<=limit else value[:limit-1]+'…'
+
+def session_ref(identity):
+    if not identity or not identity.get('sid'): return ''
+    sid=str(identity['sid'])
+    tail=sid[-8:]
+    return f"{identity.get('harness') or '?'}:{tail}"
+
+def activity_detail(e):
+    kind=e['type']; label=ACTIVITY_LABELS[kind]
+    subject=session_ref(e); target=''
+    if kind=='task_handoff':
+        subject=session_ref({'harness':e.get('from_harness'),'sid':e.get('from_sid')})
+        target=session_ref({'harness':e.get('to_harness'),'sid':e.get('to_sid')})
+    elif kind=='task_assigned':
+        subject=session_ref(e.get('assigned_by')) or subject
+        target=session_ref(e.get('assignee'))
+    elif kind=='task_unassigned':
+        subject=session_ref(e.get('unassigned_by')) or subject
+        target=session_ref(e.get('previous_assignee'))
+    if subject and target: label+=f' ({subject} → {target})'
+    elif subject: label+=f' ({subject})'
+    elif target: label+=f' (target: {target})'
+    if e.get('note'): label+=': '+compact_text(e['note'],80)
+    return label
+
+def activity_groups(all_events):
+    # Newest first; preserve original per-board log order for timestamp ties.
+    ordered=sorted(((e,board) for e,board in reversed(all_events) if e.get('type') in ACTIVITY_LABELS),key=activity_sort_key,reverse=True)
+    groups=[]; latest={}
+    for e,board in ordered:
+        key=(board,e.get('task')); stamp=activity_sort_key((e,board))
+        group=latest.get(key)
+        # Anchor the window to its newest event: no unbounded chaining.
+        if group and stamp and group[0] and group[0]-stamp<=30:
+            group[2].append(e)
+        else:
+            group=(stamp,board,[e]); groups.append(group); latest[key]=group
+    return groups
+
 def sync(root,dry=False,quiet=False):
     c=cfg(root); targets=context_targets(c)
     if not targets:
         if not quiet:print('No context_file configured.')
         return
-    limit=int(c.get('max_context_tasks',30))
+    limit=max(0,int(c.get('max_context_tasks',10)))
     # Context files are a project-wide view: aggregate every Board regardless of
     # which Board the triggering CLI command selected.
     tasks_by_board={}; all_tasks=[]; all_events=[]
@@ -634,40 +686,31 @@ def sync(root,dry=False,quiet=False):
         tasks_by_board[board]=board_tasks
         for task in board_tasks.values(): all_tasks.append((board,task,board_tasks))
         for event in board_events: all_events.append((event,board))
-    lines=[START,'## Shared Task Board','','> **Mandatory:** ALWAYS load and follow the `taskboard` skill before starting any work in this repository.']
-    for heading,st in [('In Progress','IN_PROGRESS'),('Ready Tasks','READY'),('Waiting','WAITING'),('Blocked','BLOCKED')]:
+    def task_ref(board,tid):
+        return f'{board}:{tid}'
+    lines=[START,'## Taskboard','','> Always use the `taskboard` skill to track substantive tasks; incidental one-off actions need no separate task.']
+    active=[]
+    for st in ('IN_PROGRESS','READY','BLOCKED','WAITING'):
         group=[item for item in all_tasks if status(item[1],item[2])==st]
         if st=='IN_PROGRESS': group.sort(key=lambda item:item[1].get('updated_at',''),reverse=True)
         else: group.sort(key=lambda item:item[1].get('created_at',''))
-        lines.extend(['',f'### {heading}'])
-        for board,t,board_tasks in group[:limit]:
-            extra=''
-            if st=='WAITING':
-                pending=[d for d in t.get('depends_on',[]) if d in board_tasks and board_tasks[d].get('state')!='done']
-                if pending: extra=' (waiting for '+', '.join(f'{board}:{d}' for d in pending)+')'
-            if st=='BLOCKED' and t.get('blocked_reason'): extra=': '+t['blocked_reason']
-            lines.append(f"- `[{board}]` `{t['id']}` {t['title']}{extra}{assignee_label(t)}")
-        if not group: lines.append('- None')
-    activity_types={'task_created','task_updated','task_handoff','task_assigned','task_unassigned','task_done','task_started','task_claimed','task_blocked','task_unblocked','task_noted','dependency_added'}
-    recent=sorted(((e,board) for e,board in all_events if e.get('type') in activity_types),key=activity_sort_key,reverse=True)[:int(c.get('max_recent_events',8))]
-    lines.extend(['','### Recent Activity'])
-    for e,board in recent:
-        tid=e.get('task','?')
-        title=tasks_by_board.get(board,{}).get(tid,{}).get('title') or e.get('title') or tid
-        kind=e.get('type','')
-        if kind=='task_handoff': detail=f"handed off: `{e.get('from_harness','?')}:{e.get('from_sid','?')}` → `{e.get('to_harness','?')}:{e.get('to_sid','?')}`"
-        elif kind=='task_assigned':
-            target=e.get('assignee') or {}; detail=f"assigned to `{target.get('harness','')}:{target.get('sid','')}`"
-        elif kind=='task_unassigned': detail='unassigned'
-        elif kind=='task_done': detail=f"completed by `{e.get('harness','')}:{e.get('sid','')}`"
-        elif kind in ('task_started','task_claimed'): detail=f"started by `{e.get('harness','')}:{e.get('sid','')}`"
-        elif kind=='task_blocked': detail='blocked'+(f": {e['reason']}" if e.get('reason') else '')
-        elif kind=='task_unblocked': detail='unblocked'
-        elif kind=='task_noted': detail='note added'
-        elif kind=='task_updated': detail='updated'
-        elif kind=='dependency_added': detail=f"dependency added (needs `{board}:{e.get('needs','?')}`)"
-        else: detail='created'
-        lines.append(f"- `{format_activity_time(e.get('at'))}` `[{board}]` **{title}** (`{tid}`) {detail}")
+        active.extend((board,t,st) for board,t,_ in group)
+    if active:
+        lines.extend(['',f'### Active tasks ({len(active)})'])
+        for board,t,st in active[:limit]:
+            owner=session_ref(t.get('assignee')) or 'unassigned'
+            lines.append(f"- `{task_ref(board,t['id'])}` {st} — {compact_text(t['title'])} · {owner}")
+        if len(active)>limit:
+            lines.append(f'- + {len(active)-limit} more tasks; use `taskboard list` (select the Board as needed).')
+    recent=activity_groups(all_events)[:max(0,int(c.get('max_recent_events',5)))]
+    if recent:
+        lines.extend(['','### Recent Activity'])
+        for _,board,group in recent:
+            e=group[0]; tid=e.get('task','?')
+            title=tasks_by_board.get(board,{}).get(tid,{}).get('title') or next((x['title'] for x in group if x.get('title')),tid)
+            details='; '.join(activity_detail(x) for x in reversed(group))
+            lines.append(f"- `{format_activity_time(e.get('at'))}` · {compact_text(title)} (`{task_ref(board,tid)}`) · {details}")
+    lines.extend(['','Use `taskboard list`, `show`, and `search` for details.'])
     lines.append(END); generated='\n'.join(lines); updated=0
     for rel in targets:
         target=(root/rel).resolve()
